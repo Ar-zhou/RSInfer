@@ -79,9 +79,9 @@ def config(args: argparse.Namespace, cfg: dict[str, Any], model: Path) -> dict[s
     if ranks > 1:
         meet = args.run.resolve() / "comm"
         meet.mkdir(parents=True, exist_ok=True)
-        own_cards = args.device == "cuda" and len(set(args.rank_gpus)) == ranks
+        own_cards = args.device in ("cuda", "npu") and len(set(args.rank_gpus)) == ranks
         comm = {"comm.size": ranks, "comm.rendezvous": f"file://{meet / uuid.uuid4().hex}",
-                "comm.device_backend": "nccl" if own_cards else "gloo",
+                "comm.device_backend": ("nccl" if args.device == "cuda" else "hccl") if own_cards else "gloo",
                 **({"sched.idle_wait_s": 0.001, "sched.overlap_lead_s": 0.025,
                     "sched.prefill_coalesce_s": 0.006, "sched.prefill_interval": 108,
                     "sched.balance_prefill": True, "policy.min_chunk_tokens": 2048} if own_cards else {})}

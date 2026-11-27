@@ -450,3 +450,15 @@ def test_the_worker_gpu_follows_the_callers_cuda_visible_devices(monkeypatch: py
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-5f0e")
     with pytest.raises(SystemExit, match="--gpu"):
         worker_gpu(None)
+
+
+def test_the_worker_npu_follows_the_callers_ascend_visible_devices(monkeypatch: pytest.MonkeyPatch) -> None:
+    from deploy.rsinfer import worker_npu
+
+    monkeypatch.delenv("ASCEND_RT_VISIBLE_DEVICES", raising=False)
+    assert worker_npu(None) == 0
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "3,5")
+    assert (worker_npu(None), worker_npu(1)) == (3, 1)
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "NPU-5f0e")
+    with pytest.raises(SystemExit, match="--npu"):
+        worker_npu(None)

@@ -177,20 +177,56 @@ def worker_gpu(requested: int | None) -> int:
     return int(first)
 
 
+def worker_npu(requested: int | None) -> int:
+    """The physical NPU assigned to a worker before the node agent narrows visibility."""
+    if requested is not None:
+        return requested
+    first = os.environ.get("ASCEND_RT_VISIBLE_DEVICES", "").split(",")[0].strip()
+    if not first:
+        return 0
+    if not first.isdigit():
+        raise SystemExit(f"ASCEND_RT_VISIBLE_DEVICES={os.environ['ASCEND_RT_VISIBLE_DEVICES']!r}: "
+                         "give the worker's NPU by index with --npu")
+    return int(first)
+
+
 def rank_gpus(args: argparse.Namespace) -> list[int]:
-    """The physical GPU of each worker (rank): ``--gpus`` names one a rank; else ``--ranks`` workers on
-    the one ``--gpu`` gives (or on the CPU: the numbers are then not used)."""
+    """Physical accelerator indices per rank (the topology's historical ``gpus`` field)."""
+    if args.npus:
+        try:
+            npus = [int(n) for n in args.npus.split(",")]
+        except ValueError:
+            raise SystemExit(f"--npus {args.npus!r}: physical NPU indices separated by commas") from None
+        if any(n < 0 for n in npus) or len(set(npus)) != len(npus):
+            raise SystemExit("--npus needs distinct nonnegative NPU indices")
+        if args.npu is not None or args.gpu is not None or args.gpus or args.ranks not in (1, len(npus)) or args.device != "npu":
+            raise SystemExit("--npus needs --device npu and one NPU per worker")
+        return npus
     if args.gpus:
         try:
             gpus = [int(g) for g in args.gpus.split(",")]
         except ValueError:
             raise SystemExit(f"--gpus {args.gpus!r}: physical GPU indices separated by commas") from None
-        if args.gpu is not None or args.ranks not in (1, len(gpus)) or args.device != "cuda":
-            raise SystemExit("--gpus names one GPU a worker: not with --gpu, another --ranks, or --device cpu")
+        if args.gpu is not None or args.npu is not None or args.ranks not in (1, len(gpus)) or args.device != "cuda":
+            raise SystemExit("--gpus needs --device cuda and one GPU per worker")
         return gpus
     if args.ranks < 1:
         raise SystemExit("--ranks must be at least 1")
-    return [worker_gpu(args.gpu) if args.device == "cuda" else 0] * args.ranks
+    if args.device == "cuda":
+        if args.npu is not None:
+            raise SystemExit("--npu needs --device npu")
+        index = worker_gpu(args.gpu)
+    elif args.device == "npu":
+        if args.gpu is not None:
+            raise SystemExit("--gpu needs --device cuda")
+        index = worker_npu(args.npu)
+        if index < 0:
+            raise SystemExit("--npu needs a nonnegative index")
+    else:
+        if args.gpu is not None or args.npu is not None:
+            raise SystemExit("--gpu and --npu need an accelerator device")
+        index = 0
+    return [index] * args.ranks
 
 
 def worker(rank: int) -> dict[str, Any]:
@@ -235,6 +271,8 @@ def plan(args: argparse.Namespace) -> tuple[Path, Path, dict[str, float], types.
     run.mkdir(parents=True, exist_ok=True)
     cuda = args.device == "cuda"
     host = HostId(HOST)
+    if args.device == "npu" and args.cuda_graph != "off":
+        raise SystemExit("--cuda-graph is a CUDA platform option; NPU graph support is not implemented")
     graphs = cuda and args.cuda_graph != "off"
     # Several workers are data parallel: each has requests of its own (a scheduling domain). Whether
     # they also share the model between them (expert parallel) is the model family's (its recipe).
@@ -245,7 +283,8 @@ def plan(args: argparse.Namespace) -> tuple[Path, Path, dict[str, float], types.
         mesh=Mesh({"tp": 1} if ranks == 1 else {"dp": ranks}),
         placement=[RankPlacement(rank, host, gpu) for rank, gpu in enumerate(args.rank_gpus)],
         roles=[RoleSpec("frontend", [], hosts=[host]), RoleSpec("sched", [], hosts=[host], leads_epochs=True),
-               RoleSpec("worker", workers, per_rank=True, platform="cuda_graph" if graphs else "torch_eager",
+               RoleSpec("worker", workers, per_rank=True, platform="cuda_graph" if graphs else
+                        "torch_npu" if args.device == "npu" else "torch_eager",
                         platform_options={"cuda": 1} if cuda else {},
                         env=dict(getattr(recipe, "WORKER_ENV", {})) if cuda else {})])
     config: dict[str, Any] = {
@@ -608,13 +647,16 @@ def _serve_options(s: argparse.ArgumentParser) -> None:
     for recipe in RECIPES:
         recipe.add_arguments(s.add_argument_group(f"{recipe.NAME} models"))
     d = s.add_argument_group("device and memory")
-    d.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
+    d.add_argument("--device", choices=("cuda", "npu", "cpu"), default="cuda")
     d.add_argument("--gpu", type=int, help="the worker's CUDA device, by physical index (default: the first of "
                    "CUDA_VISIBLE_DEVICES, else 0)")
     d.add_argument("--gpus", help="several workers, one on each of these CUDA devices (physical indices separated by "
                    "commas): each serves requests of its own (data parallel), and a model family that splits its "
                    "weights over them does (DS 1017: its experts and Engram tables)")
-    d.add_argument("--ranks", type=int, default=1, help="that many workers on one device (--gpu, or the CPU): for "
+    d.add_argument("--npu", type=int, help="the worker's physical NPU index (default: the first of "
+                   "ASCEND_RT_VISIBLE_DEVICES, else 0)")
+    d.add_argument("--npus", help="physical NPU indices for separate workers, separated by commas")
+    d.add_argument("--ranks", type=int, default=1, help="that many workers on one device (--gpu, --npu, or the CPU): for "
                    "trying several ranks where there is one card")
     d.add_argument("--mem-fraction", type=float, default=0.85, help="device share of weights and states "
                    "(holder.mem_fraction; SGLang's --mem-fraction-static)")

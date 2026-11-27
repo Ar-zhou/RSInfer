@@ -5,8 +5,11 @@ from __future__ import annotations
 
 import pytest
 import torch
+from types import SimpleNamespace
+from pathlib import Path
 
 from core.common.ids import Identity
+from core.nodeagent.agent import child_env
 from core.supervisor.protocol import ProcSpec
 from platforms import PLATFORMS
 from platforms.base import Platform
@@ -26,7 +29,7 @@ def platform(request: pytest.FixtureRequest) -> Platform:
 
 def test_every_platform_name_has_a_maker() -> None:
     # The real CUDA platform is exercised explicitly in tests/gpu/test_cuda_graph.py.
-    assert set(MAKERS) | {"cuda_graph"} == set(PLATFORMS)
+    assert set(MAKERS) | {"cuda_graph", "torch_npu"} == set(PLATFORMS)
 
 
 def test_a_buffer_has_the_shape_dtype_and_size_asked_for(platform: Platform) -> None:
@@ -172,3 +175,22 @@ def test_a_process_runs_on_the_platform_its_spec_names(monkeypatch: pytest.Monke
         make_platform(spec("torch_eager", {"cuda": 1}, gpus=[0]))
     with pytest.raises(ValueError, match="unknown platform"):
         make_platform(spec("tpu"))
+
+
+def test_npu_process_isolates_its_device_without_torch_npu_on_cpu(tmp_path: Path,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    from platforms import torch_npu as npu_platform
+
+    spec = ProcSpec(PROC, Identity("i"), ProcessPlan(PROC, Identity("i"), []), "control", "127.0.0.1",
+                    gpus=[2], platform="torch_npu")
+    env = child_env({"ASCEND_RT_VISIBLE_DEVICES": "7", "CUDA_VISIBLE_DEVICES": "5"}, spec, tmp_path)
+    assert env["ASCEND_RT_VISIBLE_DEVICES"] == "2"
+    assert "CUDA_VISIBLE_DEVICES" not in env
+
+    device = SimpleNamespace(is_available=lambda: True, device_count=lambda: 1,
+                             get_device_properties=lambda _: SimpleNamespace(name="Ascend 950DT", total_memory=1024))
+    monkeypatch.setattr(torch, "npu", device, raising=False)
+    monkeypatch.setattr(npu_platform.importlib, "import_module", lambda _: SimpleNamespace(__version__="test"))
+    platform = make_platform(spec)
+    assert platform.info().name == "torch_npu"
+    assert platform.devices() == [npu_platform.DeviceInfo(0, "Ascend 950DT", 1024, ["npu"])]
