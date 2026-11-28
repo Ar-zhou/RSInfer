@@ -422,7 +422,21 @@ class DeepseekV41ForCausalLM:
 
     def forward(self, input_ids: torch.Tensor, positions: torch.Tensor, last_index: torch.Tensor) -> torch.Tensor:
         """``Transformer.forward``: logits ``[rows, vocab]`` in fp32 at each row's last token."""
+        return self._forward(input_ids, positions, last_index, ())[0]
+
+    def forward_with_aux(self, input_ids: torch.Tensor, positions: torch.Tensor, last_index: torch.Tensor,
+                         target_layer_ids: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
+        """Target logits and DSpark's attention-input states, concatenated in target-layer order."""
+        if not target_layer_ids or len(set(target_layer_ids)) != len(target_layer_ids) or any(
+                i < 0 or i >= self.cfg.num_hidden_layers for i in target_layer_ids):
+            raise ValueError("DSpark target_layer_ids must name distinct backbone layers")
+        logits, captured = self._forward(input_ids, positions, last_index, target_layer_ids)
+        return logits, torch.cat([captured[i] for i in target_layer_ids], dim=-1)
+
+    def _forward(self, input_ids: torch.Tensor, positions: torch.Tensor, last_index: torch.Tensor,
+                 target_layer_ids: tuple[int, ...]) -> tuple[torch.Tensor, dict[int, torch.Tensor]]:
         cfg, layers = self.cfg, self.layers
+        wanted, captured = set(target_layer_ids), {}
         weights = self._layer_weights()
         top = weights[cfg.num_hidden_layers]
         layers.begin(input_ids, positions)
@@ -441,6 +455,10 @@ class DeepseekV41ForCausalLM:
                 if x is not None:
                     h, x = layers.hc_post(x, h, post, comb), None
                 h = layers.engram(i, h, w)
+            if i in wanted:
+                if x is not None:
+                    h, x = layers.hc_post(x, h, post, comb), None
+                captured[i] = h.mean(dim=1).clone()
             at_yoco = i == cfg.n_prefill_layer and layers.layout is not None
             stage_attn = not (at_yoco and layers.compacts_yoco_boundary(h.shape[0]))
             y, h, attn_pre, post, comb = layers.hc_step(x, h, pre, post, comb, w, "attn", stage_attn=stage_attn)
@@ -461,7 +479,7 @@ class DeepseekV41ForCausalLM:
             x = layers.moe(i, y, w)
         layers.end()
         if selected_tail and not last_index.numel():
-            return torch.empty(0, cfg.vocab_size, dtype=torch.float32, device=h.device)
+            return torch.empty(0, cfg.vocab_size, dtype=torch.float32, device=h.device), captured
         idx = last_index if not selected_tail and (last_index.numel() < h.shape[0] or layers.layout is not None) else None
         if x is not None and post is not None and comb is not None:
             out = layers.hc_epilogue_norm(x, h, post, comb, pre, top["norm.weight"], idx)
@@ -469,7 +487,7 @@ class DeepseekV41ForCausalLM:
             if idx is not None:
                 h, pre = h[idx], pre[idx]
             out = layers.norm(layers.hc_pre(h, pre), top["norm.weight"])
-        return layers.linear(out, top["head.weight"])
+        return layers.linear(out, top["head.weight"]), captured
 
 
 def hf_config(path: str, inline: dict[str, Any]) -> dict[str, Any]:

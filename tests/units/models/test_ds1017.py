@@ -82,6 +82,31 @@ def test_the_tiny_model_has_every_kind_of_layer_and_generates(worker: DSWorker) 
     assert len(PROMPTS[0]) > cfg.candidate_topk_blocks * cfg.candidate_block_size
 
 
+def test_dspark_aux_capture_preserves_target_outputs(model: tuple[dict[str, Any], Path], worker: DSWorker) -> None:
+    """DSpark reads attention inputs from selected backbone layers, including an Engram layer."""
+    ordinary = generate(worker, [0], chunk=7)
+    w = fresh(model)
+    target = w.service("model@1")
+    ordinary_forward = target.forward
+    try:
+        aux: list[torch.Tensor] = []
+
+        def capture(ids: torch.Tensor, positions: torch.Tensor, last: torch.Tensor) -> torch.Tensor:
+            logits, hidden = target.forward_with_aux(ids, positions, last, (0, 4))
+            aux.append(hidden.clone())
+            return logits
+
+        target.forward = capture
+        with_capture = generate(w, [0], chunk=7)
+        assert with_capture[0] == ordinary[0]
+        same(with_capture[1], ordinary[1], [0])
+        assert aux and all(t.ndim == 2 and t.shape[1] == 2 * 64 for t in aux)
+        assert any(t.shape[0] > 1 for t in aux) and all(bool(torch.isfinite(t).all()) for t in aux)
+    finally:
+        target.forward = ordinary_forward
+        w.close()
+
+
 @pytest.mark.parametrize("chunk", [1, 3, 7])
 def test_a_prompt_run_in_chunks_generates_what_it_does_in_one_piece(model: tuple[dict[str, Any], Path],
                                                                    worker: DSWorker, chunk: int) -> None:

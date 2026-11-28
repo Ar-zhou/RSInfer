@@ -1,6 +1,6 @@
 # DS1017 DSpark 在昇腾上的适配
 
-目标是 DeepSeek-V4.1-Flash-1017 自带的 `mtp.*` 草稿层，以及按置信度动态分配验证长度。参考 vLLM Ascend 的 `DeepseekV41DSparkForCausalLM`、`AscendDSparkSpeculator` 和 vLLM 的 `AdaptiveVerificationManager`。当前仓库已有 NPU eager 平台、HCCL 入口和自适应预算计算；这些还不能构成可运行的 DSpark 服务。
+目标是 DeepSeek-V4.1-Flash-1017 自带的 `mtp.*` 草稿层，以及按置信度动态分配验证长度。参考 vLLM Ascend 的 `DeepseekV41DSparkForCausalLM`、`AscendDSparkSpeculator` 和 vLLM 的 `AdaptiveVerificationManager`。当前仓库已有 NPU eager 平台、HCCL 入口、自适应预算计算，以及主模型指定层的辅助隐藏状态捕获；这些还不能构成可运行的 DSpark 服务。
 
 ## 模型与权重
 
