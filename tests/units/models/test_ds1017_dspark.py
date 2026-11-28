@@ -35,6 +35,24 @@ def test_dspark_settings_check_the_draft_layout() -> None:
         DSparkSettings.from_hf(bad)
 
 
+def test_dspark_draft_config_uses_its_own_experts_and_window_cache() -> None:
+    raw = config()
+    raw["text_config"].update(dspark_n_routed_experts=2, dspark_num_experts_per_tok=1)
+    settings = DSparkSettings.from_hf(raw)
+    draft = settings.draft_config(raw)
+    assert draft.num_hidden_layers == 2
+    assert draft.compress_ratios == (0, 0)
+    assert draft.n_routed_experts == 2
+    assert draft.num_experts_per_tok == 1
+    assert draft.engram_layer_ids == ()
+    assert draft.kv_source_layer_ids == ()
+
+    changed = config(hf=True)
+    changed["text_config"]["dspark_block_size"] = 5
+    with pytest.raises(ValueError, match="do not match"):
+        settings.draft_config(changed)
+
+
 def test_dspark_checkpoint_headers_are_checked_without_loading_weights(tmp_path: Path) -> None:
     settings = DSparkSettings.from_hf(config())
     expected = settings.required_tensors()

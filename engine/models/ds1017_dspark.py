@@ -14,6 +14,8 @@ from typing import Any
 
 from safetensors import safe_open
 
+from models.ds1017_config import DSConfig
+
 
 @dataclass(frozen=True)
 class DSparkSettings:
@@ -66,6 +68,26 @@ class DSparkSettings:
             **{f"mtp.{stage}.attn_norm.weight": (self.hidden_size,) for stage in range(self.num_layers)},
             **{f"mtp.{stage}.ffn_norm.weight": (self.hidden_size,) for stage in range(self.num_layers)},
         }
+
+    def draft_config(self, raw: dict[str, Any]) -> DSConfig:
+        """Describe the draft's three (or checkpoint-defined) window-only blocks.
+
+        The backbone and draft share attention and mHC dimensions, but the draft
+        has its own layer count and routed-expert topology. Its layer indices
+        start at zero in the runtime; the checkpoint stores them under ``mtp``.
+        """
+        text = raw.get("text_config", raw)
+        if DSparkSettings.from_hf(raw) != self:
+            raise ValueError("DSpark settings do not match the draft config")
+        draft = {**text, "num_hidden_layers": self.num_layers,
+                 "n_routed_experts": text.get("dspark_n_routed_experts") or text["n_routed_experts"],
+                 "num_experts_per_tok": text.get("dspark_num_experts_per_tok") or text["num_experts_per_tok"],
+                 "compress_ratios": [0] * self.num_layers, "kv_source_layer_ids": [],
+                 "index_source_layer_ids": [], "candidate_source_layer_id": -1,
+                 "engram_layer_ids": [], "engram_num_embeddings": []}
+        config = DSConfig.from_hf(draft)
+        config.check()
+        return config
 
 
 def check_checkpoint(path: Path, settings: DSparkSettings) -> list[str]:

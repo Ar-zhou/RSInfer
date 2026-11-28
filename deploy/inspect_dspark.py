@@ -23,12 +23,15 @@ def main(argv: list[str]) -> int:
     try:
         config = json.loads((model / "config.json").read_text())
         settings = DSparkSettings.from_hf(config)
+        draft = settings.draft_config(config)
         issues = check_checkpoint(model, settings)
     except (OSError, ValueError, KeyError) as exc:
         print(f"{model}: {exc}", file=sys.stderr)
         return 1
     print(json.dumps({"model": str(model), "block_size": settings.block_size,
                       "draft_layers": settings.num_layers, "target_layer_ids": settings.target_layer_ids,
+                      "draft_experts": draft.n_routed_experts,
+                      "draft_experts_per_token": draft.num_experts_per_tok,
                       "issues": issues}, indent=2))
     return 1 if issues else 0
 
